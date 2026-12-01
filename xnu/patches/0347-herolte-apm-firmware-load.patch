@@ -1,0 +1,131 @@
+diff --git a/bsd/dev/herolte_touch.c b/bsd/dev/herolte_touch.c
+index a2772e1..f9e9dda 100644
+--- a/bsd/dev/herolte_touch.c
++++ b/bsd/dev/herolte_touch.c
+@@ -17,6 +17,10 @@
+ #if defined(ARM64_BOARD_CONFIG_HEROLTE)
+ #include <sys/param.h>
+ #include <sys/systm.h>
++#include <sys/fcntl.h>
++#include <sys/proc.h>
++#include <sys/vnode_internal.h>
++#include <kern/kalloc.h>
+ #include <kern/clock.h>
+ #include <kern/thread.h>
+ #include <kern/sched_prim.h>
+@@ -384,6 +388,104 @@ pm_touch_power_on(void)
+ 
+ static vm_offset_t apm_pmu, apm_mbox;
+ 
++/*
++ * (0347) The APM firmware when the SRAM does not hold it. Restarting from iOS (not from TWRP) left the M3 without its
++ * firmware and the touch panel without power ("no supply"): Linux loads it on every boot (apm-exynos8890.c, "Loading APM
++ * firmware ...": power up, copy into the SRAM at 0x11200000, compare, then release), S-Boot does not. The firmware is
++ * Samsung's apm_8890_evt1.h from the phone's own stock kernel (12132 bytes), put by the drop zone at
++ * /private/var/herolte/apm/fw.bin; it is never in this repository. The touch thread waits for the root and the drop
++ * (up to heroapmwait seconds, 120 by default). If the SRAM already matches the file, nothing changes (the TWRP path).
++ * Boot-arg heroapmfw=0: never load (as before 0347); heroapmfw=2: load even when the SRAM matches.
++ */
++#define APM_SRAM_PA     0x11200000u
++#define APM_SRAM_SIZE   0x4000u
++#define APM_FW_PATH     "/private/var/herolte/apm/fw.bin"
++extern vnode_t rootvnode;
++
++static uint32_t
++apm_fw_read(uint8_t *buf, uint32_t max)
++{
++	vfs_context_t ctx = vfs_context_kernel();
++	vnode_t vp = NULLVP;
++	int resid = 0;
++	int error = vnode_open(APM_FW_PATH, FREAD, 0, 0, &vp, ctx);
++	if (error != 0) {
++		return 0;
++	}
++	error = vn_rdwr(UIO_READ, vp, (caddr_t)buf, (int)max, 0, UIO_SYSSPACE, 0, vfs_context_ucred(ctx), &resid,
++	    vfs_context_proc(ctx));
++	vnode_close(vp, FREAD, ctx);
++	return error == 0 ? max - (uint32_t)resid : 0;
++}
++
++/* true: the M3 was (re)loaded and must be released; false: left as it was. */
++static bool
++apm_firmware(void)
++{
++	uint32_t mode = 1, wait = 120;
++	PE_parse_boot_argn("heroapmfw", &mode, sizeof(mode));
++	PE_parse_boot_argn("heroapmwait", &wait, sizeof(wait));
++	if (mode == 0) {
++		return false;
++	}
++	vm_offset_t sram = ml_io_map(APM_SRAM_PA, APM_SRAM_SIZE);
++	uint8_t *fw = kalloc_data(APM_SRAM_SIZE, Z_WAITOK | Z_ZERO);
++	if (!sram || !fw) {
++		printf("HEROLTE APM: firmware: no SRAM mapping or memory\n");
++		if (fw) {
++			kfree_data(fw, APM_SRAM_SIZE);
++		}
++		return false;
++	}
++	uint32_t len = 0;
++	for (uint32_t s = 0; s < wait && len == 0; s++) {
++		if (rootvnode != NULLVP) {
++			len = apm_fw_read(fw, APM_SRAM_SIZE);
++		}
++		if (len == 0) {
++			ht_msleep(1000);
++		}
++	}
++	bool load = false;
++	if (len < 64 || (len & 3) != 0) {
++		printf("HEROLTE APM: firmware: %s not usable (%u bytes); SRAM left as it is\n", APM_FW_PATH, len);
++	} else {
++		uint32_t differ = 0, first = 0xffffffffu;
++		for (uint32_t o = 0; o < len; o += 4) {
++			uint32_t want = (uint32_t)fw[o] | (uint32_t)fw[o + 1] << 8 | (uint32_t)fw[o + 2] << 16 |
++			    (uint32_t)fw[o + 3] << 24;
++			if (ht_rd(sram, o) != want) {
++				first = differ++ ? first : o;
++			}
++		}
++		printf("HEROLTE APM: firmware %u bytes; SRAM %08x %08x %08x %08x: %u of %u words differ (first at %#x)\n",
++		    len, ht_rd(sram, 0), ht_rd(sram, 4), ht_rd(sram, 8), ht_rd(sram, 12), differ, len / 4,
++		    differ ? first : 0);
++		load = differ != 0 || mode == 2;
++	}
++	if (load) {
++		/* exynos8890_apm_power_down() (hold the M3), power_up(), copy, compare. */
++		ht_wr(apm_pmu, APM_OPTION, ht_rd(apm_pmu, APM_OPTION) & ~(1u << 15));
++		ht_msleep(10);
++		ht_wr(apm_pmu, APM_CONFIG, (ht_rd(apm_pmu, APM_CONFIG) & ~1u) | 1u);
++		ht_msleep(10);
++		for (uint32_t o = 0; o < len; o += 4) {
++			ht_wr(sram, o, (uint32_t)fw[o] | (uint32_t)fw[o + 1] << 8 | (uint32_t)fw[o + 2] << 16 |
++			    (uint32_t)fw[o + 3] << 24);
++		}
++		uint32_t bad = 0;
++		for (uint32_t o = 0; o < len; o += 4) {
++			uint32_t want = (uint32_t)fw[o] | (uint32_t)fw[o + 1] << 8 | (uint32_t)fw[o + 2] << 16 |
++			    (uint32_t)fw[o + 3] << 24;
++			bad += ht_rd(sram, o) != want;
++		}
++		printf("HEROLTE APM: firmware loaded into the SRAM: %s (%u bad words)\n", bad ? "COMPARE ERROR" : "stable", bad);
++		load = bad == 0;
++	}
++	kfree_data(fw, APM_SRAM_SIZE);
++	return load;
++}
++
+ static bool
+ apm_start(void)
+ {
+@@ -393,8 +495,9 @@ apm_start(void)
+ 		printf("HEROLTE APM: mapping failed\n");
+ 		return false;
+ 	}
++	bool loaded = apm_firmware();
+ 	uint32_t opt = ht_rd(apm_pmu, APM_OPTION);
+-	if (!(opt & (1u << 15))) {
++	if (loaded || !(opt & (1u << 15))) {
+ 		printf("HEROLTE APM: releasing the M3 in 11 s (config=%#x option=%#x)\n",
+ 		    ht_rd(apm_pmu, APM_CONFIG), opt);
+ 		ht_checkpoint();
