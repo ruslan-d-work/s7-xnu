@@ -1,0 +1,44 @@
+diff --git a/bsd/dev/herolte_touch.c b/bsd/dev/herolte_touch.c
+index f9e9dda..8f0d970 100644
+--- a/bsd/dev/herolte_touch.c
++++ b/bsd/dev/herolte_touch.c
+@@ -338,6 +338,19 @@ pm_touch_power_on(void)
+ 		return false;
+ 	}
+ 	printf("HEROLTE PMIC: S2MPS16 id=%#x L32CTRL=%#x L33CTRL=%#x\n", id, l32, l33);
++	/*
++	 * (0348) After a restart without TWRP the PMIC is at its reset value for LDO32, 1.80 V (sel 0x2c); Linux sets
++	 * 1.85 V (0x2e), which is all the earlier boots ever saw. Set it as Linux does; any other value still refuses.
++	 */
++	if ((l32 & 0x3fu) == S2MPS16_SEL_1V85 - 2 && (l33 & 0x3fu) == S2MPS16_SEL_3V3) {
++		uint8_t want = (uint8_t)((l32 & ~0x3fu) | S2MPS16_SEL_1V85);
++		printf("HEROLTE PMIC: LDO32 at 1.80 V (%#x): setting 1.85 V (%#x) as Linux does\n", l32, want);
++		if (!pm_write(S2MPS16_L32CTRL, want)) {
++			printf("HEROLTE PMIC: LDO32 voltage write failed\n");
++			return false;
++		}
++		l32 = want;
++	}
+ 	if ((l32 & 0x3fu) != S2MPS16_SEL_1V85 || (l33 & 0x3fu) != S2MPS16_SEL_3V3) {
+ 		printf("HEROLTE PMIC: unexpected LDO32/33 voltage, leaving them off\n");
+ 		return false;
+@@ -622,6 +635,19 @@ apm_touch_power_on(void)
+ 		return false;
+ 	}
+ 	printf("HEROLTE APM: S2MPS16 id=%#x L32CTRL=%#x L33CTRL=%#x\n", id, l32, l33);
++	/*
++	 * (0348) After a restart without TWRP the PMIC is at its reset value for LDO32, 1.80 V (sel 0x2c); Linux sets
++	 * 1.85 V (0x2e), which is all the earlier boots ever saw. Set it as Linux does; any other value still refuses.
++	 */
++	if ((l32 & 0x3fu) == S2MPS16_SEL_1V85 - 2 && (l33 & 0x3fu) == S2MPS16_SEL_3V3) {
++		uint8_t want = (uint8_t)((l32 & ~0x3fu) | S2MPS16_SEL_1V85);
++		printf("HEROLTE APM: LDO32 at 1.80 V (%#x): setting 1.85 V (%#x) as Linux does\n", l32, want);
++		if (!apm_pmic_write(S2MPS16_L32CTRL, want)) {
++			printf("HEROLTE APM: LDO32 voltage write failed\n");
++			return false;
++		}
++		l32 = want;
++	}
+ 	if ((l32 & 0x3fu) != S2MPS16_SEL_1V85 || (l33 & 0x3fu) != S2MPS16_SEL_3V3) {
+ 		printf("HEROLTE APM: unexpected LDO32/33 voltage, leaving them off\n");
+ 		return false;

@@ -1,0 +1,105 @@
+diff --git a/bsd/dev/herolte_gpu.c b/bsd/dev/herolte_gpu.c
+index b28ce21..27684b2 100644
+--- a/bsd/dev/herolte_gpu.c
++++ b/bsd/dev/herolte_gpu.c
+@@ -2858,9 +2858,47 @@ hp_boot_mhz(void)
+ 	return p ? 26 * m / (p << s) : 0;
+ }
+ 
++/*
++ * (0349, port of upstream 9195 from herolte-ios18) Power off and restart. Neither had a platform path on the S7:
++ * PE_halt_restart is NULL here, so PEHaltRestart() came back and halt_all_cpus() spun in while (1) with the screen
++ * dark and one core flat out until the battery ran out. Off is Samsung's exynos-reboot.c: PS_HOLD_CONTROL (PMU
++ * +0x330c) bit 8 low and the PMIC drops the rails; with a charger in, the PMIC keeps them, so after 2 s the core waits
++ * in WFI. Restart is the SWRESET herotwrp uses, without a reboot mode (INFORM3 0: a normal boot).
++ * Called by SweetPlatformExpert::haltRestart(). (The iOS 16 kernel has no panic-time log flush: the log thread's last
++ * 10 s flush is what remains.)
++ */
++static vm_offset_t hp_pmu;
++void herolte_power_down(int restart);
++
++void
++herolte_power_down(int restart)
++{
++	vm_offset_t pmu = hp_pmu;
++
++	printf("HEROLTE POWER: %s\n", restart ? "restart (SWRESET)" : "power off (PS_HOLD low)");
++	if (pmu) {
++		__asm__ volatile ("dsb sy" ::: "memory");
++		if (restart) {
++			hg_wr(pmu, 0x80c, 0);                   /* INFORM3: no reboot mode, a normal boot */
++			__asm__ volatile ("dsb sy" ::: "memory");
++			hg_wr(pmu, 0x400, 1);                   /* SWRESET */
++		} else {
++			hg_wr(pmu, 0x330c, hg_rd(pmu, 0x330c) & ~(1u << 8));
++		}
++		__asm__ volatile ("dsb sy" ::: "memory");
++	}
++	uint64_t until = mach_absolute_time() + 2ull * 26000000ull;
++	while (mach_absolute_time() < until) {
++	}
++	for (;;) {
++		__builtin_arm_wfi();
++	}
++}
++
+ static void
+ hg_power_thread(__unused void *arg, __unused wait_result_t wr)
+ {
++	hp_pmu = ml_io_map(0x105c0000u, 0x4000);  /* (0349) for herolte_power_down(): nothing is mapped that late */
+ 	extern struct processor *cpu_to_processor(int cpu);
+ 	extern struct processor *thread_bind(struct processor *processor);
+ 	/*
+diff --git a/iokit/Kernel/arm/SweetPlatformExpert.cpp b/iokit/Kernel/arm/SweetPlatformExpert.cpp
+index 193845f..0f152c9 100644
+--- a/iokit/Kernel/arm/SweetPlatformExpert.cpp
++++ b/iokit/Kernel/arm/SweetPlatformExpert.cpp
+@@ -18,6 +18,9 @@ public:
+ 	void processTopLevel(IORegistryEntry *root) APPLE_KEXT_OVERRIDE;
+ 	const char *deleteList(void) APPLE_KEXT_OVERRIDE;
+ 	const char *excludeList(void) APPLE_KEXT_OVERRIDE;
++#if defined(ARM64_BOARD_CONFIG_HEROLTE)
++	int haltRestart(unsigned int type) APPLE_KEXT_OVERRIDE;
++#endif
+ };
+ 
+ OSDefineMetaClassAndStructors(SweetPlatformExpert, IODTPlatformExpert);
+@@ -88,3 +91,17 @@ SweetPlatformExpert::processTopLevel(IORegistryEntry *root)
+  * is what the iPhone userland (MobileGestalt) expects.
+  */
+ #endif /* SWEET */
++
++#if defined(ARM64_BOARD_CONFIG_HEROLTE)
++extern "C" void herolte_power_down(int restart);       /* bsd/dev/herolte_gpu.c (0349) */
++
++int
++SweetPlatformExpert::haltRestart(unsigned int type)
++{
++	/* 0349: a real power off / restart (PS_HOLD, SWRESET) instead of spinning in halt_all_cpus() */
++	if (type == kPEHaltCPU || type == kPERestartCPU) {
++		herolte_power_down(type == kPERestartCPU);
++	}
++	return IODTPlatformExpert::haltRestart(type);
++}
++#endif
+diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
+index a1f2a91..a5e8153 100644
+--- a/osfmk/arm64/machine_routines.c
++++ b/osfmk/arm64/machine_routines.c
+@@ -753,9 +753,16 @@ halt_all_cpus(boolean_t reboot)
+ 		printf("CPU halted\n");
+ 		PEHaltRestart(kPEHaltCPU);
+ 	}
++#if defined(ARM64_BOARD_CONFIG_HEROLTE)
++	/* (0349) a core spinning here kept the phone hot for as long as the battery lasted: wait instead */
++	for (;;) {
++		__builtin_arm_wfi();
++	}
++#else
+ 	while (1) {
+ 		;
+ 	}
++#endif
+ }
+ 
+ __attribute__((noreturn))
