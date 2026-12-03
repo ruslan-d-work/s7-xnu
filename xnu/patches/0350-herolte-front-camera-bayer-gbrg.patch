@@ -1,0 +1,25 @@
+diff --git a/bsd/dev/herolte_gl.c b/bsd/dev/herolte_gl.c
+index b13ea9c..3df616b 100644
+--- a/bsd/dev/herolte_gl.c
++++ b/bsd/dev/herolte_gl.c
+@@ -2377,6 +2377,11 @@ static const struct { uint16_t reg, val; uint8_t bits; } nc_4e6_mode[] = {
+ 	{ 0x034a, 0x07a7, 16 }, { 0x034c, 0x0a30, 16 }, { 0x034e, 0x07a8, 16 }, { 0x3500, 0x0022, 16 },
+ 	{ 0x3088, 0x0000, 16 }, { 0x0216, 0x0000, 16 }, { 0x5332, 0x04e0, 16 }, { 0x5080, 0x0100, 16 },
+ 	{ 0x32aa, 0x0000, 16 }, { 0x6028, 0x2000, 16 }, { 0x602a, 0x0668, 16 }, { 0x6f12, 0x4010, 16 },
++	/*
++	 * (0350) image_orientation 3, mirror and flip: the S5K4E6's own GRBG becomes GBRG (each flip moves the 2x2 cell by
++	 * one), and the frames' header said GRBG: red and blue were swapped (PM5544's bars on the S7 read cyan, yellow,
++	 * green, magenta, blue, red). The header now says GBRG (2).
++	 */
+ 	{ 0x0101, 0x0003, 8 },
+ };
+ /* 121 writes */
+@@ -3033,7 +3038,7 @@ nc_dev_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+ 		nc_torn++;
+ 	}
+ 	struct nc_cam_frame h = { .magic = "RWFRAME", .header_bytes = sizeof(h), .width = NC_SW, .height = NC_SH,
+-		                  .stride = NC_STRIDE, .format = 1, .bayer = 1, .black = 64, .sequence = nc_seq,
++		                  .stride = NC_STRIDE, .format = 1, .bayer = 2, .black = 64, .sequence = nc_seq,
+ 		                  .time = mach_absolute_time(), .exposure_lines = nc_exp, .line_ns = 16340, .gain = nc_gain,
+ 		                  .gain_unity = 0x20, .gain_max = 0x200, .frame_lines = 2040, .frame_lines_min = 2040,
+ 		                  .frame_lines_max = 2040, .margin = 4, .sensor = nc_sensor_id, .focus = 0xffffffffu,
