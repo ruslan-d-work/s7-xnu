@@ -154,7 +154,6 @@ def build(canvas=(FB_WIDTH, FB_HEIGHT), dram=(DRAM_BASE, DRAM_SIZE), scale=3, io
     # never shows (Safari's pages and the stock wallpapers black, boot-0317).
     set_prop(child(root, 'product'), 'artwork-display-gamut', mkadt.cstr('sRGB'))
     add_haptics(root)
-    add_bluetooth_isp(root)
     cpus = child(root, 'cpus')
     cpu0 = child(cpus, 'cpu0')
     # S-Boot starts on the Cortex-A53 "Apollo" cluster: MPIDR 0x100..0x103
@@ -220,6 +219,9 @@ def build(canvas=(FB_WIDTH, FB_HEIGHT), dram=(DRAM_BASE, DRAM_SIZE), scale=3, io
         ('device_type', mkadt.cstr('wlan')),
         ('compatible', mkadt.cstr('herolte,bcm4359')),
     ]))
+    # After the /arm-io rebuild above: called before it, the Bluetooth and isp nodes were dropped with the other
+    # children (bluetoothd: "Unable to match bluetooth service in device tree", exit 0 in a loop).
+    add_bluetooth_isp(root)
     root.children = [n for n in root.children if n.prop('name') not in
                      (mkadt.cstr('sweet-fbcon'), mkadt.cstr('sweet-ufs'))]
     # Exynos 8890 UFSHCI (exynos8890.dtsi ufs@0x155A0000): standard HCI at
